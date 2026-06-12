@@ -1,11 +1,12 @@
 import json
-import os
+import re
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import streamlit as st
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from src.exporter import report_to_json_bytes, report_to_pdf_bytes
 from src.ocr_engine import extract_text_with_confidence
@@ -23,7 +24,7 @@ init_db()
 
 st.set_page_config(
     page_title="Medical Device OCR",
-    page_icon="🩺",
+    page_icon=":material/monitor_heart:",
     layout="wide",
 )
 
@@ -37,17 +38,27 @@ DEVICE_TYPES = [
 ]
 
 
-def save_uploaded_image(uploaded_file, patient_id: str, device_type: str) -> str:
-    image = Image.open(uploaded_file).convert("RGB")
-    safe_device = device_type.replace(" ", "_").lower()
-    filename = f"{patient_id}_{safe_device}_{uuid.uuid4().hex[:8]}.png"
+def normalise_filename_part(value: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", value.strip())
+    return cleaned.strip("_").lower() or "unknown"
+
+
+def save_uploaded_image(uploaded_file: Any, patient_id: str, device_type: str) -> str:
+    try:
+        image = Image.open(uploaded_file).convert("RGB")
+    except UnidentifiedImageError as exc:
+        raise ValueError("Uploaded file is not a readable image.") from exc
+
+    safe_patient = normalise_filename_part(patient_id)
+    safe_device = normalise_filename_part(device_type)
+    filename = f"{safe_patient}_{safe_device}_{uuid.uuid4().hex[:8]}.png"
     image_path = IMAGE_DIR / filename
     image.save(image_path)
     return str(image_path)
 
 
 def should_block_auto_save(ocr_result: dict, parsed_data: dict) -> tuple[bool, list[str]]:
-    reasons = []
+    reasons: list[str] = []
 
     if ocr_result.get("quality_status") != "OK":
         reasons.extend(ocr_result.get("quality_reasons", []))
@@ -59,36 +70,64 @@ def should_block_auto_save(ocr_result: dict, parsed_data: dict) -> tuple[bool, l
     if not is_plausible:
         reasons.extend(errors)
 
-    return len(reasons) > 0, reasons
+    return bool(reasons), list(dict.fromkeys(reasons))
 
 
 def render_status_badge(status: str) -> str:
     status = str(status).upper()
-    if status == "GREEN":
-        return "🟢 GREEN"
-    if status == "AMBER":
-        return "🟠 AMBER"
-    if status == "RED":
-        return "🔴 RED"
+    if status in {"GREEN", "AMBER", "RED"}:
+        return f"[{status}]"
     return status
 
 
-st.title("🩺 Medical Device Screen OCR Capture System")
+def safe_json_loads(value: str | None) -> dict | list:
+    if not value:
+        return {}
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        return {"raw": value}
+
+
+def persist_record(
+    patient_id: str,
+    device_type: str,
+    image_path: str,
+    ocr_text: str,
+    confidence: float,
+    quality_status: str,
+    structured_data: dict,
+    observations: list[dict],
+    report: dict,
+) -> None:
+    save_record(
+        patient_id=patient_id,
+        device_type=device_type,
+        image_path=image_path,
+        ocr_text=ocr_text,
+        confidence=confidence,
+        quality_status=quality_status,
+        structured_data=structured_data,
+        observations=observations,
+        report_json=report,
+    )
+
+
+st.title("Medical Device Screen OCR Capture System")
 st.caption(
-    "Capture readings from medical device screens, extract values with OCR, validate safety, and save records locally."
+    "Capture device screens, extract readings with OCR, validate safety, and queue records locally for offline-first sync."
 )
 
 with st.sidebar:
-    st.header("Project Demo Checklist")
+    st.header("Demo Checklist")
     st.markdown(
         """
         - Upload image or camera capture
         - OCR text extraction
-        - Confidence score
-        - Blur/glare detection
+        - Confidence, blur, and glare checks
         - Structured health data
-        - GREEN/AMBER/RED classification
-        - Retake/manual entry fallback
+        - GREEN / AMBER / RED classification
+        - Retake or manual entry fallback
         - Local SQLite offline queue
         - Mock sync when internet is available
         """
@@ -104,7 +143,7 @@ main_col, help_col = st.columns([2, 1])
 with main_col:
     st.subheader("1. Capture or Upload Device Screen")
 
-    patient_id = st.text_input("Patient ID", value="123")
+    patient_id = st.text_input("Patient ID", value="123").strip()
     device_type = st.selectbox("Device Type", DEVICE_TYPES)
 
     input_mode = st.radio(
@@ -145,26 +184,35 @@ with help_col:
 
 
 if uploaded_file is not None:
-    image_path = save_uploaded_image(uploaded_file, patient_id, device_type)
-    st.image(image_path, caption="Captured / Uploaded Image", width=380)
+    if not patient_id:
+        st.error("Patient ID is required before extraction.")
+    else:
+        try:
+            image_path = save_uploaded_image(uploaded_file, patient_id, device_type)
+            st.image(image_path, caption="Captured / uploaded image", width=380)
+        except ValueError as exc:
+            st.error(str(exc))
+            image_path = None
 
-    if st.button("🔍 Extract Reading", type="primary"):
-        with st.spinner("Running OCR and validation..."):
-            ocr_result = extract_text_with_confidence(image_path)
-            parsed_data = parse_device_reading(device_type, ocr_result.get("text", ""))
-            observations = validate_reading(device_type, parsed_data)
-            report = generate_report(patient_id, device_type, observations)
-            block_save, block_reasons = should_block_auto_save(ocr_result, parsed_data)
+        if image_path and st.button("Extract Reading", type="primary"):
+            with st.spinner("Running OCR and clinical safety checks..."):
+                ocr_result = extract_text_with_confidence(image_path)
+                parsed_data = parse_device_reading(device_type, ocr_result.get("text", ""))
+                observations = validate_reading(device_type, parsed_data)
+                report = generate_report(patient_id, device_type, observations)
+                block_save, block_reasons = should_block_auto_save(ocr_result, parsed_data)
 
-        st.session_state["latest_result"] = {
-            "image_path": image_path,
-            "ocr_result": ocr_result,
-            "parsed_data": parsed_data,
-            "observations": observations,
-            "report": report,
-            "block_save": block_save,
-            "block_reasons": block_reasons,
-        }
+            st.session_state["latest_result"] = {
+                "image_path": image_path,
+                "ocr_result": ocr_result,
+                "parsed_data": parsed_data,
+                "observations": observations,
+                "report": report,
+                "block_save": block_save,
+                "block_reasons": block_reasons,
+                "patient_id": patient_id,
+                "device_type": device_type,
+            }
 
 
 latest = st.session_state.get("latest_result")
@@ -180,12 +228,17 @@ if latest:
     block_save = latest["block_save"]
     block_reasons = latest["block_reasons"]
     image_path = latest["image_path"]
+    result_patient_id = latest["patient_id"]
+    result_device_type = latest["device_type"]
 
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("OCR Confidence", f"{ocr_result.get('confidence', 0)}%")
     col2.metric("Blur Score", ocr_result.get("blur_score", 0))
     col3.metric("Glare Ratio", ocr_result.get("glare_ratio", 0))
     col4.metric("Quality", ocr_result.get("quality_status", "UNKNOWN"))
+
+    if ocr_result.get("message"):
+        st.warning(ocr_result["message"])
 
     st.markdown("**Extracted OCR Text**")
     st.code(ocr_result.get("text", ""), language="text")
@@ -203,7 +256,7 @@ if latest:
         st.markdown("**Observations**")
         for obs in observations:
             st.write(
-                f"{render_status_badge(obs['status'])} — **{obs['parameter']}**: {obs['value']}"
+                f"{render_status_badge(obs['status'])} - **{obs['parameter']}**: {obs['value']}"
             )
 
     if block_save:
@@ -222,7 +275,7 @@ if latest:
             manual_submitted = st.form_submit_button("Save Manual Record")
 
         if manual_submitted:
-            manual_parsed = parse_device_reading(device_type, manual_text)
+            manual_parsed = parse_device_reading(result_device_type, manual_text)
             is_plausible, errors = plausibility_check(manual_parsed)
 
             if not manual_text.strip():
@@ -234,34 +287,38 @@ if latest:
                 for error in errors:
                     st.write(f"- {error}")
             else:
-                manual_observations = validate_reading(device_type, manual_parsed)
-                manual_report = generate_report(patient_id, device_type, manual_observations)
-                save_record(
-                    patient_id=patient_id,
-                    device_type=device_type,
+                manual_observations = validate_reading(result_device_type, manual_parsed)
+                manual_report = generate_report(
+                    result_patient_id,
+                    result_device_type,
+                    manual_observations,
+                )
+                persist_record(
+                    patient_id=result_patient_id,
+                    device_type=result_device_type,
                     image_path=image_path,
                     ocr_text=manual_text,
                     confidence=100.0,
                     quality_status="MANUAL_ENTRY",
                     structured_data=manual_parsed,
                     observations=manual_observations,
-                    report_json=manual_report,
+                    report=manual_report,
                 )
                 st.success("Manual record saved locally with PENDING sync status.")
                 st.json(manual_report)
     else:
         st.success("Reading passed OCR quality and plausibility checks. Safe to save locally.")
-        if st.button("💾 Save Record Locally"):
-            save_record(
-                patient_id=patient_id,
-                device_type=device_type,
+        if st.button("Save Record Locally"):
+            persist_record(
+                patient_id=result_patient_id,
+                device_type=result_device_type,
                 image_path=image_path,
                 ocr_text=ocr_result.get("text", ""),
                 confidence=ocr_result.get("confidence", 0),
                 quality_status=ocr_result.get("quality_status", "UNKNOWN"),
                 structured_data=parsed_data,
                 observations=observations,
-                report_json=report,
+                report=report,
             )
             st.success("Record saved locally with PENDING sync status.")
 
@@ -290,19 +347,18 @@ records = get_all_records()
 if not records:
     st.info("No local records saved yet.")
 else:
-    table_rows = []
-    for record in records:
-        table_rows.append(
-            {
-                "ID": record["id"],
-                "Patient ID": record["patient_id"],
-                "Device": record["device_type"],
-                "Confidence": record["confidence"],
-                "Quality": record["quality_status"],
-                "Sync": record["sync_status"],
-                "Created At": record["created_at"],
-            }
-        )
+    table_rows = [
+        {
+            "ID": record["id"],
+            "Patient ID": record["patient_id"],
+            "Device": record["device_type"],
+            "Confidence": record["confidence"],
+            "Quality": record["quality_status"],
+            "Sync": record["sync_status"],
+            "Created At": record["created_at"],
+        }
+        for record in records
+    ]
 
     df = pd.DataFrame(table_rows)
     st.dataframe(df, use_container_width=True)
@@ -325,10 +381,10 @@ else:
             st.write("**Image Path:**", record.get("image_path"))
 
             st.markdown("**Structured Data**")
-            st.json(json.loads(record.get("structured_data") or "{}"))
+            st.json(safe_json_loads(record.get("structured_data")))
 
             st.markdown("**Report**")
-            st.json(json.loads(record.get("report_json") or "{}"))
+            st.json(safe_json_loads(record.get("report_json")))
 
             if record.get("sync_status") == "PENDING":
                 if st.button(f"Sync Record #{record['id']}", key=f"sync_{record['id']}"):

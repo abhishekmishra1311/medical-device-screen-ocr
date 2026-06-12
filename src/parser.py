@@ -31,7 +31,7 @@ def parse_bp_monitor(text: str) -> Dict[str, Number]:
 
 
 def parse_pulse_oximeter(text: str) -> Dict[str, Number]:
-    numbers = [int(n) for n in extract_numbers(text)]
+    numbers = [int(float(n)) for n in extract_numbers(text)]
     lowered = (text or "").lower()
     result: Dict[str, Number] = {}
 

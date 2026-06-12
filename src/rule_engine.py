@@ -8,7 +8,7 @@ def classify_bp(systolic: int, diastolic: int) -> str:
         return "AMBER"
     if systolic <= 120 and diastolic <= 80:
         return "GREEN"
-    if systolic <= 139 or diastolic <= 89:
+    if systolic <= 139 and diastolic <= 89:
         return "AMBER"
     return "RED"
 

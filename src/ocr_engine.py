@@ -1,10 +1,11 @@
 import os
 import platform
-from typing import Dict, Tuple
+from typing import Dict, List, Tuple
 
 import cv2
 import numpy as np
 import pytesseract
+from pytesseract import TesseractError, TesseractNotFoundError
 
 
 # Auto-detect common Windows Tesseract installation path.
@@ -22,6 +23,28 @@ def configure_tesseract() -> None:
 
 
 configure_tesseract()
+
+
+def build_unsafe_result(
+    reason: str,
+    message: str,
+    blur_score: float = 0.0,
+    glare_ratio: float = 0.0,
+    extra_reasons: List[str] | None = None,
+) -> Dict:
+    reasons = [reason]
+    if extra_reasons:
+        reasons.extend(extra_reasons)
+
+    return {
+        "text": "",
+        "confidence": 0.0,
+        "blur_score": round(blur_score, 2),
+        "glare_ratio": round(glare_ratio, 3),
+        "quality_status": "UNSAFE",
+        "quality_reasons": reasons,
+        "message": message,
+    }
 
 
 def calculate_blur_score(image: np.ndarray) -> float:
@@ -77,11 +100,29 @@ def extract_text_with_confidence(image_path: str) -> Dict:
     # psm 6 assumes a block of text. Good starting point for display readings.
     config = "--psm 6 -c tessedit_char_whitelist=0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz./:%°- "
 
-    data = pytesseract.image_to_data(
-        processed,
-        output_type=pytesseract.Output.DICT,
-        config=config,
-    )
+    try:
+        data = pytesseract.image_to_data(
+            processed,
+            output_type=pytesseract.Output.DICT,
+            config=config,
+        )
+    except TesseractNotFoundError:
+        return build_unsafe_result(
+            reason="OCR_ENGINE_NOT_CONFIGURED",
+            message=(
+                "Tesseract OCR is not installed or is not available in PATH. "
+                "Install Tesseract or set TESSERACT_CMD, then retry."
+            ),
+            blur_score=blur_score,
+            glare_ratio=glare_ratio,
+        )
+    except TesseractError as exc:
+        return build_unsafe_result(
+            reason="OCR_ENGINE_ERROR",
+            message=f"Tesseract OCR failed: {exc}",
+            blur_score=blur_score,
+            glare_ratio=glare_ratio,
+        )
 
     words = []
     confidences = []

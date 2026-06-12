@@ -61,7 +61,7 @@ def plausibility_check(reading: Dict[str, Number]) -> Tuple[bool, List[str]]:
     if "diastolic" in reading and not (30 <= int(reading["diastolic"]) <= 180):
         errors.append("Diastolic value outside plausible range")
 
-    if "pulse" in reading and not (25 <= int(reading["pulse"]) <= 240):
+    if "pulse" in reading and not (30 <= int(reading["pulse"]) <= 220):
         errors.append("Pulse value outside plausible range")
 
     if "spo2" in reading and not (50 <= int(reading["spo2"]) <= 100):

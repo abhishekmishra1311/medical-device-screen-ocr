@@ -163,6 +163,19 @@ Consolidated Report
 SQLite Local Storage + Pending Sync Queue
 ```
 
+### Optional OpenAI Vision Fallback
+
+If local Tesseract OCR is missing or returns incomplete text, the app can use
+OpenAI Vision as a fallback. Set an API key before running the app:
+
+```bash
+set OPENAI_API_KEY=your_key_here
+streamlit run app.py
+```
+
+Or paste the key into the app sidebar during a demo. The app still blocks
+auto-save when OCR quality is unsafe.
+
 ---
 
 ## Example Output

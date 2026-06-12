@@ -16,15 +16,32 @@ def extract_numbers(text: str) -> List[Number]:
 
 
 def parse_bp_monitor(text: str) -> Dict[str, Number]:
-    numbers = extract_numbers(text)
+    raw_text = text or ""
+    lowered = raw_text.lower()
+    numbers = extract_numbers(raw_text)
     result: Dict[str, Number] = {}
 
-    # Common BP display: 120 / 80 Pulse 72
-    if len(numbers) >= 2:
-        result["systolic"] = int(numbers[0])
-        result["diastolic"] = int(numbers[1])
+    sys_match = re.search(r"(?:sys|systolic)\D*(\d{2,3})", lowered)
+    dia_match = re.search(r"(?:dia|diastolic)\D*(\d{2,3})", lowered)
+    pulse_match = re.search(r"(?:pulse|pr|bpm)\D*(\d{2,3})", lowered)
+    slash_match = re.search(r"(\d{2,3})\s*/\s*(\d{2,3})", lowered)
 
-    if len(numbers) >= 3:
+    if sys_match:
+        result["systolic"] = int(sys_match.group(1))
+    if dia_match:
+        result["diastolic"] = int(dia_match.group(1))
+    if pulse_match:
+        result["pulse"] = int(pulse_match.group(1))
+
+    if slash_match:
+        result.setdefault("systolic", int(slash_match.group(1)))
+        result.setdefault("diastolic", int(slash_match.group(2)))
+
+    if ("systolic" not in result or "diastolic" not in result) and len(numbers) >= 2:
+        result.setdefault("systolic", int(numbers[0]))
+        result.setdefault("diastolic", int(numbers[1]))
+
+    if "pulse" not in result and len(numbers) >= 3:
         result["pulse"] = int(numbers[2])
 
     return result

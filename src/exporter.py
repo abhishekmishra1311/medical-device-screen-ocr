@@ -1,8 +1,10 @@
 import json
-from io import BytesIO
 from typing import Dict
 
-from fpdf import FPDF
+try:
+    from fpdf import FPDF
+except ModuleNotFoundError:
+    FPDF = None
 
 
 def report_to_json_bytes(report: Dict) -> bytes:
@@ -10,6 +12,11 @@ def report_to_json_bytes(report: Dict) -> bytes:
 
 
 def report_to_pdf_bytes(report: Dict) -> bytes:
+    if FPDF is None:
+        raise RuntimeError(
+            "PDF export requires fpdf. Install dependencies with: pip install -r requirements.txt"
+        )
+
     pdf = FPDF()
     pdf.add_page()
     pdf.set_font("Arial", "B", 16)

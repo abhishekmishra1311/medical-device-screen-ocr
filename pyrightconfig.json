@@ -1,0 +1,13 @@
+{
+  "venvPath": ".",
+  "venv": "venv",
+  "include": [
+    "app.py",
+    "src"
+  ],
+  "extraPaths": [
+    ".",
+    "src"
+  ],
+  "typeCheckingMode": "basic"
+}
